@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import APP_NAME, VERSION, DESCRIPTION, ALLOWED_ORIGINS, WEBSOCKET_HEARTBEAT, LOG_LEVEL
 from app.websocket.manager import manager
-from app.services.elevator_service import elevator_service
+from app.services.elevator_service import ElevatorService
 from app.routes import health
 
 logging.basicConfig(level=getattr(logging, LOG_LEVEL, logging.INFO), format='%(asctime)s - %(levelname)s - %(message)s')
@@ -19,9 +19,7 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     """Lifecycle events to securely spin up and tear down resources."""
     logger.info("Server Started")
-    elevator_service.start()
     yield
-    elevator_service.stop()
     logger.info("Server Shutdown")
 
 
@@ -54,8 +52,7 @@ async def get_status():
     """Returns the current real-time state."""
     return {
         "status": "online",
-        "elevator_moving": elevator_service.moving,
-        "current_floor": elevator_service.current_floor
+        "active_sessions": len(manager.active_connections)
     }
 
 
@@ -63,6 +60,9 @@ async def get_status():
 async def websocket_endpoint(websocket: WebSocket):
     """WebSocket endpoint for real-time frontend integration."""
     await manager.connect(websocket)
+    elevator_service = ElevatorService(websocket)
+    elevator_service.start()
+    
     try:
         while True:
             try:
@@ -78,8 +78,8 @@ async def websocket_endpoint(websocket: WebSocket):
                             logger.info(f"Received verified gesture command from frontend: {cmd}")
                             await elevator_service.add_request(cmd)
                             
-                            # Broadcast the command back so clients can update logs (optional but keeps frontend synced)
-                            await manager.broadcast({
+                            # Send the command back so the specific client can update logs
+                            await websocket.send_json({
                                 "type": "gesture_command",
                                 "command": cmd,
                                 "gesture": parsed.get("gesture"),
@@ -108,3 +108,5 @@ async def websocket_endpoint(websocket: WebSocket):
     except Exception as e:
         logger.error(f"Unexpected WebSocket Error: {e}")
         manager.disconnect(websocket)
+    finally:
+        elevator_service.stop()

@@ -9,7 +9,7 @@ import queue
 import collections
 from enum import Enum
 from typing import List, Optional, Deque
-from app.websocket.manager import manager
+from fastapi import WebSocket
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +39,9 @@ class ElevatorState(str, Enum):
 class ElevatorService:
     """Core simulation engine for the elevator hardware."""
     
-    def __init__(self):
+    def __init__(self, websocket: WebSocket):
+        self.websocket = websocket
+        
         # Timing Configuration
         self.floor_time = 1.0       # Seconds per floor travel
         self.door_opening_time = 2.0
@@ -69,14 +71,14 @@ class ElevatorService:
         """Starts the asynchronous Elevator Engine loop."""
         if not self.task:
             self.task = asyncio.create_task(self._run_engine())
-            logger.info("Elevator State Engine Started")
+            logger.info("Elevator State Engine Started for a session")
 
     def stop(self):
         """Stops the Elevator Engine."""
         if self.task:
             self.task.cancel()
             self.task = None
-            logger.info("Elevator State Engine Stopped")
+            logger.info("Elevator State Engine Stopped for a session")
             
     async def add_request(self, command: str):
         """Processes commands immediately, bypassing the inbox delay."""
@@ -244,10 +246,13 @@ class ElevatorService:
                     
                 logger.info(f"Passing Floor {self.current_floor}")
                 # Emit floor update separately as requested
-                await manager.broadcast({
-                    "type": "floor_update",
-                    "current_floor": self.current_floor
-                })
+                try:
+                    await self.websocket.send_json({
+                        "type": "floor_update",
+                        "current_floor": self.current_floor
+                    })
+                except Exception:
+                    pass
 
         elif self.state == ElevatorState.ARRIVING:
             logger.info("Request Completed")
@@ -286,7 +291,10 @@ class ElevatorService:
             "progress": self.progress,
             "eta": self.eta
         }
-        await manager.broadcast(state_msg)
+        try:
+            await self.websocket.send_json(state_msg)
+        except Exception:
+            pass
 
     async def broadcast_queue(self):
         """Sends the queue update immediately."""
@@ -294,7 +302,7 @@ class ElevatorService:
             "type": "queue_update",
             "queue": list(self.floor_queue)
         }
-        await manager.broadcast(queue_msg)
-
-
-elevator_service = ElevatorService()
+        try:
+            await self.websocket.send_json(queue_msg)
+        except Exception:
+            pass
