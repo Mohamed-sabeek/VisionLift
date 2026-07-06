@@ -37,8 +37,77 @@ const App = () => {
     aiStatus,
     cameraStatus,
     activityLog,
-    cameraFrame
+    videoRef,
+    landmarks,
+    handedness
   } = useVisionLift();
+
+  const canvasRef = React.useRef(null);
+
+  useEffect(() => {
+    if (canvasRef.current && videoRef.current) {
+      const canvas = canvasRef.current;
+      const video = videoRef.current;
+      const ctx = canvas.getContext('2d');
+      
+      // Sync canvas size to video intrinsic size for 1:1 mapping
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+          canvas.width = video.videoWidth;
+          canvas.height = video.videoHeight;
+        }
+      }
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      if (landmarks) {
+        // Draw connections
+        const connections = [
+          [0,1],[1,2],[2,3],[3,4], // Thumb
+          [0,5],[5,6],[6,7],[7,8], // Index
+          [5,9],[9,10],[10,11],[11,12], // Middle
+          [9,13],[13,14],[14,15],[15,16], // Ring
+          [13,17],[0,17],[17,18],[18,19],[19,20] // Pinky & Palm
+        ];
+        
+        ctx.strokeStyle = '#00ff00';
+        ctx.lineWidth = 2;
+        
+        connections.forEach(([i, j]) => {
+          const pt1 = landmarks[i];
+          const pt2 = landmarks[j];
+          if (pt1 && pt2) {
+            ctx.beginPath();
+            ctx.moveTo(pt1.x * canvas.width, pt1.y * canvas.height);
+            ctx.lineTo(pt2.x * canvas.width, pt2.y * canvas.height);
+            ctx.stroke();
+          }
+        });
+
+        // Draw points and indices
+        ctx.fillStyle = '#ff0000';
+        landmarks.forEach((pt, idx) => {
+          const x = pt.x * canvas.width;
+          const y = pt.y * canvas.height;
+          ctx.beginPath();
+          ctx.arc(x, y, 4, 0, 2 * Math.PI);
+          ctx.fill();
+          
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '12px Arial';
+          ctx.fillText(idx.toString(), x + 5, y - 5);
+          ctx.fillStyle = '#ff0000';
+        });
+        
+        // Draw Handedness
+        if (handedness) {
+          ctx.fillStyle = '#00ffff';
+          ctx.font = '24px Arial';
+          ctx.fillText(`Hand: ${handedness}`, 20, 30);
+        }
+      }
+    }
+  }, [landmarks, handedness]);
 
   return (
     <div className="min-h-screen bg-background text-textMain font-sans p-3 md:p-4 lg:p-4 xl:p-5 flex flex-col gap-3 xl:gap-4 selection:bg-primary/30 relative">
@@ -288,24 +357,24 @@ const App = () => {
                     transition={{ duration: 4, repeat: Infinity, ease: "linear" }}
                   ></motion.div>
 
-                  <div className="flex-grow flex items-center justify-center z-10 w-full h-full absolute inset-0">
-                    {cameraFrame ? (
-                      <img 
-                        src={`data:image/jpeg;base64,${cameraFrame}`} 
-                        alt="Live Camera Feed" 
-                        className="w-full h-full object-contain"
-                      />
-                    ) : (
+                  <div className="flex-grow flex items-center justify-center z-10 w-full h-full absolute inset-0 overflow-hidden" style={{ borderRadius: 'inherit' }}>
+                    <video 
+                      ref={videoRef} 
+                      className={`w-full h-full object-cover block ${cameraStatus === 'connected' ? 'opacity-100' : 'opacity-0 absolute'}`} 
+                      style={{ borderRadius: 'inherit' }}
+                      playsInline 
+                      muted 
+                    />
+                    <canvas 
+                      ref={canvasRef}
+                      className="w-full h-full object-cover block absolute inset-0 pointer-events-none z-10"
+                      style={{ transform: 'scaleX(-1)', borderRadius: 'inherit' }}
+                    />
+                    {cameraStatus !== 'connected' && (
                       <div className="text-center">
                         <Scan className="w-10 h-10 xl:w-12 xl:h-12 text-secondary/30 mx-auto mb-2 xl:mb-3 animate-pulse" />
                         <p className="text-textMuted font-medium tracking-widest text-[10px] xl:text-xs">
-                          {connectionStatus === 'connecting'
-                            ? 'Connecting to VisionLift Backend...'
-                            : connectionStatus === 'disconnected'
-                              ? 'BACKEND DISCONNECTED' 
-                              : (cameraStatus === 'disconnected' || cameraStatus === 'error') 
-                                ? 'NO CAMERA FRAME' 
-                                : 'INITIALIZING AI MODELS...'}
+                          {cameraStatus === 'error' ? 'CAMERA PERMISSION DENIED' : 'INITIALIZING BROWSER CAMERA...'}
                         </p>
                       </div>
                     )}
@@ -331,7 +400,20 @@ const App = () => {
                   <AiDataCard label="Detected Gesture" value={gesture} active={gesture !== 'NONE' && gesture !== 'UNKNOWN'} />
                   <AiDataCard label="Confidence" value={`${Math.round(confidence * 100)}%`} />
                   <AiDataCard label="Queue Size" value={queue.length.toString()} />
-                  <AiDataCard label="Current Queue" value={queue.length > 0 ? queue.map(f => f === 0 ? 'G' : f).join(' → ') : 'Empty'} />
+                  <AiDataCard 
+                    label="Current Queue" 
+                    value={
+                      queue.length > 0 ? (
+                        <span className="inline-flex items-center">
+                          <span className="text-primary neon-text-primary">{queue[0] === 0 ? 'G' : queue[0]}</span>
+                          {queue.slice(1, 5).map((f, i) => (
+                            <span key={i} className="text-white ml-1.5 opacity-90">→ {f === 0 ? 'G' : f}</span>
+                          ))}
+                          {queue.length > 5 && <span className="text-textMuted ml-1.5 text-xs xl:text-sm font-semibold">(+{queue.length - 5})</span>}
+                        </span>
+                      ) : 'Empty'
+                    } 
+                  />
                   <AiDataCard label="AI Status" value={aiStatus === 'running' ? 'Active' : 'Offline'} active={aiStatus === 'running'} />
                 </div>
               </motion.div>
@@ -353,12 +435,14 @@ const App = () => {
                 SYSTEM MODULES & MICROSERVICES
               </h2>
               <div className="space-y-4">
-                <SystemStatusRow label="Camera Access" icon={<Video className="w-5 h-5" />} status={cameraStatus === 'connected' ? 'Online' : 'Offline'} active={cameraStatus === 'connected'} large />
-                <SystemStatusRow label="Hand Detection Engine" icon={<Scan className="w-5 h-5" />} status={aiStatus === 'running' ? 'Online' : 'Waiting'} active={aiStatus === 'running'} large />
-                <SystemStatusRow label="Gesture Recognition AI" icon={<Cpu className="w-5 h-5" />} status={aiStatus === 'running' ? 'Online' : 'Waiting'} active={aiStatus === 'running'} large />
-                <SystemStatusRow label="Intent Verification Layer" icon={<CheckCircle2 className="w-5 h-5" />} status={aiStatus === 'running' ? 'Online' : 'Waiting'} active={aiStatus === 'running'} large />
-                <SystemStatusRow label="WebSocket Uplink" icon={<Wifi className="w-5 h-5" />} status={connectionStatus === 'connected' ? 'Connected' : 'Disconnected'} active={connectionStatus === 'connected'} large />
-                <SystemStatusRow label="FastAPI Backend Core" icon={<Database className="w-5 h-5" />} status={connectionStatus === 'connected' ? 'Online' : 'Offline'} active={connectionStatus === 'connected'} large />
+                <SystemStatusRow label="Browser Camera" icon={<Video className="w-5 h-5" />} status={cameraStatus === 'connected' ? 'Online' : 'Offline'} active={cameraStatus === 'connected'} large />
+                <SystemStatusRow label="MediaPipe" icon={<Scan className="w-5 h-5" />} status={aiStatus === 'running' ? 'Online' : 'Waiting'} active={aiStatus === 'running'} large />
+                <SystemStatusRow label="Gesture Recognition" icon={<Cpu className="w-5 h-5" />} status={aiStatus === 'running' ? 'Online' : 'Waiting'} active={aiStatus === 'running'} large />
+                <SystemStatusRow label="Intent Verification" icon={<CheckCircle2 className="w-5 h-5" />} status={aiStatus === 'running' ? 'Online' : 'Waiting'} active={aiStatus === 'running'} large />
+                <SystemStatusRow label="WebSocket Connected" icon={<Wifi className="w-5 h-5" />} status={connectionStatus === 'connected' ? 'Connected' : 'Disconnected'} active={connectionStatus === 'connected'} large />
+                <SystemStatusRow label="Backend Connected" icon={<Database className="w-5 h-5" />} status={connectionStatus === 'connected' ? 'Online' : 'Offline'} active={connectionStatus === 'connected'} large />
+                <SystemStatusRow label="Elevator Engine" icon={<Settings className="w-5 h-5" />} status={connectionStatus === 'connected' ? 'Online' : 'Offline'} active={connectionStatus === 'connected'} large />
+                <SystemStatusRow label="Queue Manager" icon={<History className="w-5 h-5" />} status={connectionStatus === 'connected' ? 'Online' : 'Offline'} active={connectionStatus === 'connected'} large />
               </div>
             </div>
 
@@ -426,7 +510,7 @@ const AiDataCard = ({ label, value, active }) => (
   >
     {active && <div className="absolute top-0 left-0 w-full h-0.5 bg-secondary shadow-glow-secondary"></div>}
     <span className="block text-textMuted text-[9px] xl:text-[10px] font-bold tracking-widest uppercase mb-0.5">{label}</span>
-    <span className={`text-base xl:text-lg font-bold ${active ? 'text-secondary neon-text-secondary' : 'text-white'}`}>{value}</span>
+    <span className={`block truncate text-base xl:text-lg font-bold ${active ? 'text-secondary neon-text-secondary' : 'text-white'}`}>{value}</span>
   </motion.div>
 );
 

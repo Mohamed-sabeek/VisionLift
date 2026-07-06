@@ -78,9 +78,35 @@ class ElevatorService:
             self.task = None
             logger.info("Elevator State Engine Stopped")
             
-    def add_request(self, command: str):
-        """Thread-safe method to push verified commands into the engine."""
-        self.command_inbox.put(command)
+    async def add_request(self, command: str):
+        """Processes commands immediately, bypassing the inbox delay."""
+        if command.startswith("FLOOR_"):
+            floor_str = command.split("_")[1]
+            floor = 0 if floor_str == "G" else int(floor_str)
+            self.enqueue(floor)
+            
+        elif command == "OPEN_DOOR":
+            if self.moving:
+                logger.warning("Rejected: Cannot open door while moving")
+                return
+            if self.door in [DoorState.OPEN, DoorState.OPENING]:
+                logger.warning("Rejected: Door already open or opening")
+                return
+                
+            if self.state in [ElevatorState.IDLE, ElevatorState.WAITING]:
+                self.state = ElevatorState.DOOR_OPENING
+            logger.info("Command Accepted: OPEN_DOOR")
+            await self.broadcast_state()
+            
+        elif command == "CLOSE_DOOR":
+            if self.door in [DoorState.CLOSED, DoorState.CLOSING]:
+                logger.warning("Rejected: Door already closed or closing")
+                return
+                
+            if self.state == ElevatorState.WAITING:
+                self.state = ElevatorState.DOOR_CLOSING
+            logger.info("Command Accepted: CLOSE_DOOR")
+            await self.broadcast_state()
 
     def enqueue(self, floor: int) -> None:
         """Adds a floor to the queue if valid."""
@@ -117,41 +143,12 @@ class ElevatorService:
             asyncio.create_task(self.broadcast_queue())
 
     async def _process_inbox(self):
-        """Drains the command inbox and applies logic."""
-        while not self.command_inbox.empty():
-            command = self.command_inbox.get()
-            
-            if command.startswith("FLOOR_"):
-                floor_str = command.split("_")[1]
-                floor = 0 if floor_str == "G" else int(floor_str)
-                self.enqueue(floor)
-                
-            elif command == "OPEN_DOOR":
-                if self.moving:
-                    logger.warning("Rejected: Cannot open door while moving")
-                    continue
-                if self.door in [DoorState.OPEN, DoorState.OPENING]:
-                    logger.warning("Rejected: Door already open or opening")
-                    continue
-                    
-                if self.state in [ElevatorState.IDLE, ElevatorState.WAITING]:
-                    self.state = ElevatorState.DOOR_OPENING
-                logger.info("Command Accepted: OPEN_DOOR")
-                
-            elif command == "CLOSE_DOOR":
-                if self.door in [DoorState.CLOSED, DoorState.CLOSING]:
-                    logger.warning("Rejected: Door already closed or closing")
-                    continue
-                    
-                if self.state == ElevatorState.WAITING:
-                    self.state = ElevatorState.DOOR_CLOSING
-                logger.info("Command Accepted: CLOSE_DOOR")
+        pass
 
     async def _run_engine(self):
         """Main asynchronous simulation loop."""
         while True:
             try:
-                await self._process_inbox()
                 await self.execute_command()
                 await self.broadcast_state()
                 await asyncio.sleep(0.1)
@@ -178,7 +175,12 @@ class ElevatorService:
             self.door = DoorState.CLOSING
             logger.info("Door Closing")
             await self.broadcast_state()
-            await asyncio.sleep(self.door_closing_time)
+            
+            timer = 0.0
+            while timer < self.door_closing_time and self.state == ElevatorState.DOOR_CLOSING:
+                await asyncio.sleep(0.1)
+                timer += 0.1
+                
             self.door = DoorState.CLOSED
             
             if not self.is_empty():
@@ -195,14 +197,23 @@ class ElevatorService:
             self.door = DoorState.OPENING
             logger.info("Door Opening")
             await self.broadcast_state()
-            await asyncio.sleep(self.door_opening_time)
+            
+            timer = 0.0
+            while timer < self.door_opening_time and self.state == ElevatorState.DOOR_OPENING:
+                await asyncio.sleep(0.1)
+                timer += 0.1
+                
             self.door = DoorState.OPEN
             self.state = ElevatorState.WAITING
             logger.info("Door Open. Ready")
             
         elif self.state == ElevatorState.WAITING:
-            # Keep door open for a duration, then close automatically
-            await asyncio.sleep(self.door_open_time)
+            # Keep door open for a duration, but close immediately if a floor is requested
+            timer = 0.0
+            while timer < self.door_open_time and self.state == ElevatorState.WAITING and self.is_empty():
+                await asyncio.sleep(0.1)
+                timer += 0.1
+                
             if self.state == ElevatorState.WAITING:
                 self.state = ElevatorState.DOOR_CLOSING
                 
@@ -219,8 +230,12 @@ class ElevatorService:
                 self.direction = Direction.IDLE
             else:
                 logger.info(f"Moving {self.direction.value}")
-                self.eta = abs(self.target_floor - self.current_floor) * int(self.floor_time)
-                await asyncio.sleep(self.floor_time)
+                self.eta = abs(self.target_floor - self.current_floor) * self.floor_time
+                
+                timer = 0.0
+                while timer < self.floor_time and self.state == ElevatorState.MOVING:
+                    await asyncio.sleep(0.1)
+                    timer += 0.1
                 
                 if self.direction == Direction.UP:
                     self.current_floor += 1

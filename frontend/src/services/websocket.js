@@ -59,6 +59,14 @@ export class WebSocketService {
     this.subscribers.forEach(callback => callback(data));
   }
 
+  send(data) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(data));
+    } else {
+      console.warn("WebSocket not open, cannot send:", data);
+    }
+  }
+
   disconnect() {
     if (this.ws) {
       this.ws.close();

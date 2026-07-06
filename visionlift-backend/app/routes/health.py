@@ -1,7 +1,6 @@
 import time
 from fastapi import APIRouter
 from app.config import VERSION
-from app.services.vision_service import vision_service
 from app.websocket.manager import manager
 
 router = APIRouter()
@@ -14,7 +13,5 @@ async def health_check():
         "status": "running",
         "version": VERSION,
         "uptime": time.time() - startup_time,
-        "camera": vision_service.latest_state["camera"],
-        "ai": vision_service.latest_state["ai"],
         "websocket_clients": len(manager.active_connections)
     }

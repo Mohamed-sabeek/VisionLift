@@ -1,5 +1,9 @@
 import React, { createContext, useState, useEffect, useCallback, useRef } from 'react';
 import { wsService } from '../services/websocket';
+import { useCamera } from '../hooks/useCamera';
+import { useHandTracking } from '../hooks/useHandTracking';
+import { useGestureRecognition } from '../hooks/useGestureRecognition';
+import { useIntentVerification } from '../hooks/useIntentVerification';
 
 export const VisionLiftContext = createContext(null);
 
@@ -14,18 +18,19 @@ export const VisionLiftProvider = ({ children }) => {
   const [doorState, setDoorState] = useState('CLOSED');
   const [queue, setQueue] = useState([]);
   
-  // AI State
-  const [gesture, setGesture] = useState('NONE');
-  const [confidence, setConfidence] = useState(0);
-  const [fps, setFps] = useState(0);
-  const [handDetected, setHandDetected] = useState(false);
-  const [aiStatus, setAiStatus] = useState('stopped');
-  const [cameraStatus, setCameraStatus] = useState('disconnected');
-  const [cameraFrame, setCameraFrame] = useState(null);
-
   // Activity Log
   const [activityLog, setActivityLog] = useState([]);
   
+  const videoRef = useRef(null);
+
+  // New Local AI Pipeline
+  const { cameraStatus, startCamera, stopCamera } = useCamera(videoRef);
+  const { landmarks, handedness, isAiRunning, fps } = useHandTracking(videoRef, cameraStatus === 'connected');
+  const prediction = useGestureRecognition(landmarks, handedness);
+  
+  const elevatorState = { currentFloor, moving, door: doorState };
+  const verificationResult = useIntentVerification(prediction, elevatorState);
+
   const prevDoorState = useRef('CLOSED');
   const prevFloor = useRef('G');
   const prevHand = useRef(false);
@@ -52,6 +57,56 @@ export const VisionLiftProvider = ({ children }) => {
     });
   }, []);
 
+  // Handle Intent Verification Success
+  useEffect(() => {
+    if (verificationResult && verificationResult.approved) {
+      // Broadcast to Backend
+      wsService.send({
+        type: "gesture_command",
+        command: verificationResult.command,
+        gesture: prediction.gesture,
+        confidence: prediction.confidence,
+        timestamp: verificationResult.timestamp
+      });
+      
+      // Local Logging
+      addLog('✅ Gesture Verified', 'success');
+      const cmd = verificationResult.command;
+      if (cmd === 'FLOOR_1') addLog('☝️ Floor 1 Gesture Recognized', 'gesture');
+      else if (cmd === 'FLOOR_2') addLog('✌️ Floor 2 Gesture Recognized', 'gesture');
+      else if (cmd === 'FLOOR_3') addLog('🤟 Floor 3 Gesture Recognized', 'gesture');
+      else if (cmd === 'OPEN_DOOR') addLog('✋ Door Open Gesture Recognized', 'gesture');
+      else if (cmd === 'CLOSE_DOOR') addLog('✊ Door Close Gesture Recognized', 'gesture');
+    }
+  }, [verificationResult, prediction.gesture, prediction.confidence, addLog]);
+
+  // Local State Logging
+  useEffect(() => {
+    if (cameraStatus === 'connected' && prevCamera.current !== 'connected') {
+      addLog('📷 Browser Camera Connected', 'system');
+    } else if ((cameraStatus === 'disconnected' || cameraStatus === 'error') && prevCamera.current === 'connected') {
+      addLog('📷 Browser Camera Disconnected', 'system');
+    }
+    prevCamera.current = cameraStatus;
+
+    if (isAiRunning && prevAi.current !== true) {
+      addLog('🤖 Local MediaPipe Initialized', 'system');
+    }
+    prevAi.current = isAiRunning;
+
+    const handDetected = !!landmarks;
+    if (handDetected && !prevHand.current) {
+      addLog('✋ Hand Tracked Locally', 'gesture');
+    }
+    prevHand.current = handDetected;
+
+    if (prediction.gesture !== 'NONE' && prediction.gesture !== 'UNKNOWN' && prevGesture.current !== prediction.gesture) {
+      addLog('⏳ Local Intent Verification Started', 'gesture');
+    }
+    prevGesture.current = prediction.gesture;
+
+  }, [cameraStatus, isAiRunning, landmarks, prediction.gesture, addLog]);
+
   useEffect(() => {
     wsService.connect();
 
@@ -70,41 +125,8 @@ export const VisionLiftProvider = ({ children }) => {
           prevConnection.current = data.status;
           setConnectionStatus(data.status);
           break;
-          
-        case 'system_status':
-          setFps(data.fps);
-          
-          if (data.camera === 'connected' && prevCamera.current !== 'connected') {
-            addLog('📷 Camera Connected', 'system');
-          } else if ((data.camera === 'disconnected' || data.camera === 'error') && prevCamera.current === 'connected') {
-            addLog('📷 Camera Disconnected', 'system');
-          }
-          prevCamera.current = data.camera;
 
-          if (data.ai === 'running' && prevAi.current !== 'running') {
-            addLog('🤖 AI Model Initialized', 'system');
-          }
-          prevAi.current = data.ai;
-
-          if (data.hand_detected && !prevHand.current) {
-            addLog('✋ Hand Detected', 'gesture');
-          }
-          prevHand.current = data.hand_detected;
-
-          if (data.gesture !== 'NONE' && data.gesture !== 'UNKNOWN' && prevGesture.current !== data.gesture) {
-            addLog('⏳ Gesture Stability Started', 'gesture');
-          }
-          prevGesture.current = data.gesture;
-
-          setHandDetected(data.hand_detected);
-          setGesture(data.gesture);
-          setCameraStatus(data.camera);
-          setAiStatus(data.ai);
-          break;
-
-        case 'camera_frame':
-          setCameraFrame(data.frame);
-          break;
+        // Note: system_status, camera_frame, gesture_command from backend are removed or ignored
 
         case 'elevator_state':
           const floorStr = data.current_floor === 0 ? 'G' : data.current_floor.toString();
@@ -133,17 +155,6 @@ export const VisionLiftProvider = ({ children }) => {
           setQueue(data.queue);
           break;
           
-        case 'gesture_command':
-          setConfidence(data.confidence);
-          addLog('✅ Gesture Verified', 'success');
-          
-          if (data.command === 'FLOOR_1') addLog('☝️ Floor 1 Gesture Recognized', 'gesture');
-          else if (data.command === 'FLOOR_2') addLog('✌️ Floor 2 Gesture Recognized', 'gesture');
-          else if (data.command === 'FLOOR_3') addLog('🤟 Floor 3 Gesture Recognized', 'gesture');
-          else if (data.command === 'OPEN_DOOR') addLog('✋ Door Open Gesture Recognized', 'gesture');
-          else if (data.command === 'CLOSE_DOOR') addLog('✊ Door Close Gesture Recognized', 'gesture');
-          break;
-          
         case 'floor_update':
           const newFloorStr = data.current_floor === 0 ? 'G' : data.current_floor.toString();
           setCurrentFloor(newFloorStr);
@@ -155,7 +166,7 @@ export const VisionLiftProvider = ({ children }) => {
 
         case 'system_error':
           if (data.message === "Camera Disconnected") {
-            addLog('⚠️ Camera Lost', 'error');
+            // Backend camera error ignored, we use local camera now
           } else {
             addLog(`⚠️ ${data.message}`, 'error');
           }
@@ -175,8 +186,18 @@ export const VisionLiftProvider = ({ children }) => {
   return (
     <VisionLiftContext.Provider value={{
       connectionStatus, currentFloor, targetFloor, moving, direction,
-      doorState, queue, gesture, confidence, fps, handDetected,
-      aiStatus, cameraStatus, activityLog, cameraFrame
+      doorState, queue, activityLog,
+      
+      // AI States mapped from new local hooks
+      videoRef,
+      cameraStatus,
+      aiStatus: isAiRunning ? 'running' : 'stopped',
+      handDetected: !!landmarks,
+      gesture: prediction.gesture,
+      confidence: prediction.confidence,
+      fps: fps,
+      landmarks,
+      handedness
     }}>
       {children}
     </VisionLiftContext.Provider>
