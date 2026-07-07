@@ -14,7 +14,7 @@ import base64
 from app.ai.camera import Camera
 from app.ai.hand_detector import HandDetector
 from app.ai.gesture_classifier import GestureClassifier
-from app.ai.intent_verifier import IntentVerifier
+from app.ai.intent_verifier import MultiHandVerifier
 from app.websocket.manager import manager
 from app.services.elevator_service import elevator_service
 
@@ -28,7 +28,7 @@ class VisionService:
         self.camera = Camera()
         self.detector = HandDetector()
         self.classifier = GestureClassifier()
-        self.verifier = IntentVerifier()
+        self.verifier = MultiHandVerifier()
         
         self.is_running = False
         self._thread = None
@@ -43,8 +43,8 @@ class VisionService:
             "hand_detected": False,
             "gesture": "NONE",
             "confidence": 0.0,
-            "current_floor": self.verifier.elevator_state["current_floor"],
-            "door": self.verifier.elevator_state["door"],
+            "current_floor": self.verifier.get_elevator_state()["current_floor"],
+            "door": self.verifier.get_elevator_state()["door"],
             "ai": "stopped"
         }
 
@@ -112,13 +112,15 @@ class VisionService:
                 self.latest_state["camera"] = "connected"
                 
                 # Sync real elevator state to IntentVerifier validation logic
-                self.verifier.elevator_state["current_floor"] = elevator_service.current_floor
-                self.verifier.elevator_state["moving"] = elevator_service.moving
-                self.verifier.elevator_state["door"] = elevator_service.door.value.lower()
+                self.verifier.sync_elevator_state(
+                    elevator_service.current_floor,
+                    elevator_service.moving,
+                    elevator_service.door.value.lower()
+                )
                 
                 # AI Pipeline Step 1: Detect Hand
-                processed_frame, landmarks, handedness = self.detector.detect(frame)
-                self.latest_state["hand_detected"] = bool(landmarks)
+                processed_frame, hands = self.detector.detect(frame)
+                self.latest_state["hand_detected"] = len(hands) > 0
                 
                 # Encode frame for MJPEG streaming
                 if processed_frame is not None:
@@ -154,41 +156,54 @@ class VisionService:
                         except Exception as e:
                             logger.exception("Frame encoding failed")
                 
-                if landmarks:
-                    # AI Pipeline Step 2: Classify Gesture
-                    prediction = self.classifier.classify(landmarks, handedness)
-                    self.latest_state["gesture"] = prediction.gesture
-                    self.latest_state["confidence"] = prediction.confidence
+                if hands:
+                    # AI Pipeline Step 2: Classify Gestures
+                    predictions = []
+                    for hand in hands:
+                        pred = self.classifier.classify(hand["landmarks"], hand["handedness"])
+                        predictions.append(pred)
+                        
+                    if predictions:
+                        self.latest_state["gesture"] = predictions[0].gesture
+                        self.latest_state["confidence"] = predictions[0].confidence
                     
-                    # AI Pipeline Step 3: Verify Intent
-                    verification = self.verifier.verify(prediction)
+                    # AI Pipeline Step 3: Verify Intents
+                    results = self.verifier.verify_hands(hands, predictions)
                     
                     # Sync Internal Elevator State
-                    self.latest_state["current_floor"] = self.verifier.elevator_state["current_floor"]
-                    self.latest_state["door"] = self.verifier.elevator_state["door"]
+                    elevator_state = self.verifier.get_elevator_state()
+                    self.latest_state["current_floor"] = elevator_state["current_floor"]
+                    self.latest_state["door"] = elevator_state["door"]
                     
-                    if verification.approved:
-                        logger.info(f"Broadcast Sent (Command Approved): {verification.command}")
-                        cmd_msg = {
-                            "type": "gesture_command",
-                            "gesture": prediction.gesture,
-                            "command": verification.command,
-                            "confidence": prediction.confidence,
-                            "status": "approved",
-                            "current_floor": self.verifier.elevator_state["current_floor"],
-                            "timestamp": verification.timestamp
-                        }
-                        try:
-                            if self.main_loop:
-                                asyncio.run_coroutine_threadsafe(manager.broadcast(cmd_msg), self.main_loop)
-                        except Exception as e:
-                            logger.exception("WebSocket broadcast failed for gesture command")
-                        
-                        # Route to Virtual Elevator Engine
-                        elevator_service.add_request(verification.command)
+                    for session_id, verification in results.items():
+                        if verification.approved:
+                            logger.info(f"Broadcast Sent (Command Approved for Hand {session_id}): {verification.command}")
+                            # match prediction to session id to get the gesture details
+                            pred_idx = list(results.keys()).index(session_id)
+                            pred = predictions[pred_idx]
+                            
+                            cmd_msg = {
+                                "type": "gesture_command",
+                                "gesture": pred.gesture,
+                                "command": verification.command,
+                                "confidence": pred.confidence,
+                                "status": "approved",
+                                "current_floor": elevator_state["current_floor"],
+                                "timestamp": verification.timestamp,
+                                "hand_id": session_id
+                            }
+                            try:
+                                if self.main_loop:
+                                    asyncio.run_coroutine_threadsafe(manager.broadcast(cmd_msg), self.main_loop)
+                            except Exception as e:
+                                logger.exception("WebSocket broadcast failed for gesture command")
+                            
+                            # Route to Virtual Elevator Engine
+                            elevator_service.add_request(verification.command)
                 else:
                     self.latest_state["gesture"] = "NONE"
                     self.latest_state["confidence"] = 0.0
+                    self.verifier.verify_hands([], [])
     
                 # Calculate actual FPS pipeline performance
                 current_time = time.time()

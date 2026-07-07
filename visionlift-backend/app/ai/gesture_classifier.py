@@ -232,39 +232,44 @@ if __name__ == "__main__":
             break
 
         # Process frame to get landmarks
-        processed_frame, landmarks, handedness = detector.detect(frame)
+        processed_frame, hands = detector.detect(frame)
         
-        # Classify gesture
-        prediction = classifier.classify(landmarks, handedness)
-
         # Calculate FPS
         current_time = time.time()
         fps_calc = int(1 / (current_time - prev_time)) if current_time > prev_time else 0
         prev_time = current_time
 
-        # Print structured result if hand is present
-        if prediction.gesture != "NONE":
-            print(json.dumps(prediction.to_dict(), indent=2))
-
-        # Overlays
-        # Top Left
+        # Top Left Overlays
         cv2.putText(processed_frame, f"FPS: {fps_calc}", (20, 40), 
                     cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2, cv2.LINE_AA)
         
-        cv2.putText(processed_frame, f"Gesture: {prediction.gesture}", (20, 80), 
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2, cv2.LINE_AA)
-                    
-        action_text = prediction.action if prediction.action else "None"
-        cv2.putText(processed_frame, f"Action: {action_text}", (20, 120), 
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2, cv2.LINE_AA)
-                    
-        conf_text = f"Confidence: {int(prediction.confidence * 100)}%"
-        cv2.putText(processed_frame, conf_text, (20, 160), 
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2, cv2.LINE_AA)
-                    
-        hand_text = f"Hand: {handedness}" if handedness else "Hand: None"
-        cv2.putText(processed_frame, hand_text, (20, 200), 
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2, cv2.LINE_AA)
+        y_offset = 80
+        for i, hand in enumerate(hands):
+            # Classify gesture
+            prediction = classifier.classify(hand["landmarks"], hand["handedness"])
+            
+            # Print structured result if hand is present
+            if prediction.gesture != "NONE":
+                print(f"\n--- Hand {i+1} ---")
+                print(json.dumps(prediction.to_dict(), indent=2))
+                
+            cv2.putText(processed_frame, f"Hand {i+1}: {hand['handedness']}", (20, y_offset), 
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2, cv2.LINE_AA)
+            y_offset += 30
+            
+            cv2.putText(processed_frame, f"Gesture: {prediction.gesture}", (20, y_offset), 
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2, cv2.LINE_AA)
+            y_offset += 30
+            
+            action_text = prediction.action if prediction.action else "None"
+            cv2.putText(processed_frame, f"Action: {action_text}", (20, y_offset), 
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2, cv2.LINE_AA)
+            y_offset += 30
+            
+            conf_text = f"Confidence: {int(prediction.confidence * 100)}%"
+            cv2.putText(processed_frame, conf_text, (20, y_offset), 
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2, cv2.LINE_AA)
+            y_offset += 50
 
         # Bottom Left
         actual_h = int(camera.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))

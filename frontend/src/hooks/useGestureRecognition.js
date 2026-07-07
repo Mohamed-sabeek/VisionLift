@@ -2,22 +2,17 @@ import { useState, useEffect } from 'react';
 import { gestureClassifier } from '../services/gesture/GestureClassifier';
 
 export const useGestureRecognition = (landmarks, handedness) => {
-  const [prediction, setPrediction] = useState({
-    gesture: "NONE",
-    action: null,
-    confidence: 0,
-    valid: false
-  });
+  const [predictions, setPredictions] = useState([]);
 
   useEffect(() => {
-    if (!landmarks || !handedness) {
-      setPrediction({ gesture: "NONE", action: null, confidence: 0, valid: false });
+    if (!landmarks || landmarks.length === 0 || !handedness || handedness.length === 0) {
+      setPredictions([]);
       return;
     }
 
-    const result = gestureClassifier.classify(landmarks, handedness);
-    setPrediction(result);
+    const results = landmarks.map((lm, i) => gestureClassifier.classify(lm, handedness[i]));
+    setPredictions(results);
   }, [landmarks, handedness]);
 
-  return prediction;
+  return predictions;
 };

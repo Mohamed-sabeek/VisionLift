@@ -60,8 +60,7 @@ const App = () => {
 
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-      if (landmarks) {
-        // Draw connections
+      if (landmarks && landmarks.length > 0) {
         const connections = [
           [0,1],[1,2],[2,3],[3,4], // Thumb
           [0,5],[5,6],[6,7],[7,8], // Index
@@ -70,41 +69,44 @@ const App = () => {
           [13,17],[0,17],[17,18],[18,19],[19,20] // Pinky & Palm
         ];
         
-        ctx.strokeStyle = '#00ff00';
-        ctx.lineWidth = 2;
-        
-        connections.forEach(([i, j]) => {
-          const pt1 = landmarks[i];
-          const pt2 = landmarks[j];
-          if (pt1 && pt2) {
+        landmarks.forEach((handLandmarks, handIdx) => {
+          // Draw connections
+          ctx.strokeStyle = handIdx === 0 ? '#00ff00' : '#ff00ff'; // Different color for second hand
+          ctx.lineWidth = 2;
+          
+          connections.forEach(([i, j]) => {
+            const pt1 = handLandmarks[i];
+            const pt2 = handLandmarks[j];
+            if (pt1 && pt2) {
+              ctx.beginPath();
+              ctx.moveTo(pt1.x * canvas.width, pt1.y * canvas.height);
+              ctx.lineTo(pt2.x * canvas.width, pt2.y * canvas.height);
+              ctx.stroke();
+            }
+          });
+
+          // Draw points and indices
+          ctx.fillStyle = '#ff0000';
+          handLandmarks.forEach((pt, idx) => {
+            const x = pt.x * canvas.width;
+            const y = pt.y * canvas.height;
             ctx.beginPath();
-            ctx.moveTo(pt1.x * canvas.width, pt1.y * canvas.height);
-            ctx.lineTo(pt2.x * canvas.width, pt2.y * canvas.height);
-            ctx.stroke();
+            ctx.arc(x, y, 4, 0, 2 * Math.PI);
+            ctx.fill();
+            
+            ctx.fillStyle = '#ffffff';
+            ctx.font = '12px Arial';
+            ctx.fillText(idx.toString(), x + 5, y - 5);
+            ctx.fillStyle = '#ff0000';
+          });
+          
+          // Draw Handedness
+          if (handedness && handedness[handIdx]) {
+            ctx.fillStyle = '#00ffff';
+            ctx.font = '24px Arial';
+            ctx.fillText(`Hand ${handIdx + 1}: ${handedness[handIdx]}`, 20, 30 + (handIdx * 30));
           }
         });
-
-        // Draw points and indices
-        ctx.fillStyle = '#ff0000';
-        landmarks.forEach((pt, idx) => {
-          const x = pt.x * canvas.width;
-          const y = pt.y * canvas.height;
-          ctx.beginPath();
-          ctx.arc(x, y, 4, 0, 2 * Math.PI);
-          ctx.fill();
-          
-          ctx.fillStyle = '#ffffff';
-          ctx.font = '12px Arial';
-          ctx.fillText(idx.toString(), x + 5, y - 5);
-          ctx.fillStyle = '#ff0000';
-        });
-        
-        // Draw Handedness
-        if (handedness) {
-          ctx.fillStyle = '#00ffff';
-          ctx.font = '24px Arial';
-          ctx.fillText(`Hand: ${handedness}`, 20, 30);
-        }
       }
     }
   }, [landmarks, handedness]);

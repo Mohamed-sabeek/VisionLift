@@ -1,24 +1,36 @@
 import { useState, useEffect, useRef } from 'react';
-import { intentVerifier } from '../services/intent/IntentVerifier';
+import { IntentVerifier } from '../services/intent/IntentVerifier';
 
-export const useIntentVerification = (prediction, elevatorState) => {
-  const [verificationResult, setVerificationResult] = useState(null);
-  const prevReason = useRef(null);
+export const useIntentVerification = (predictions, elevatorState) => {
+  const [verificationResults, setVerificationResults] = useState([]);
+  const verifiersRef = useRef([new IntentVerifier(), new IntentVerifier()]);
+  const prevReasons = useRef([null, null]);
 
   useEffect(() => {
-    // Only process if we have a valid prediction attempt (even NONE is an attempt)
-    if (!prediction) return;
-    
-    // We poll this continuously via effect whenever prediction or elevatorState changes
-    const result = intentVerifier.verify(prediction, elevatorState);
-    if (result) {
-      if (result.approved || result.reason !== prevReason.current) {
-        setVerificationResult(result);
-        prevReason.current = result.reason;
-      }
+    if (!predictions || predictions.length === 0) {
+      verifiersRef.current.forEach(v => v.resetGestureTimer());
+      setVerificationResults([]);
+      return;
     }
     
-  }, [prediction, elevatorState]);
+    let newResults = [];
+    predictions.forEach((pred, i) => {
+      if (i < 2) {
+        const result = verifiersRef.current[i].verify(pred, elevatorState);
+        if (result) {
+          if (result.approved || result.reason !== prevReasons.current[i]) {
+            prevReasons.current[i] = result.reason;
+            newResults.push({ ...result, handIndex: i });
+          }
+        }
+      }
+    });
 
-  return verificationResult;
+    if (newResults.length > 0) {
+      setVerificationResults(newResults);
+    }
+    
+  }, [predictions, elevatorState]);
+
+  return verificationResults;
 };

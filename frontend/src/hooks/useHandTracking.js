@@ -41,8 +41,8 @@ export const useHandTracking = (videoRef, isPlaying) => {
         const results = visionService.detect(video, startTimeMs);
           
         if (results && results.landmarks && results.landmarks.length > 0) {
-          setLandmarks(results.landmarks[0]);
-          setHandedness(results.handednesses[0][0].categoryName);
+          setLandmarks(results.landmarks);
+          setHandedness(results.handednesses.map(h => h[0].categoryName));
         } else {
           setLandmarks(null);
           setHandedness(null);

@@ -1,14 +1,16 @@
 """
 Intent Verification module for VisionLift Backend.
 Filters out accidental gestures through stability, cooldown, and state validation checks.
+Now supports multiple simultaneous hands through MultiHandVerifier.
 """
 
 import time
 import logging
-from typing import Optional, Dict, Tuple
+from typing import Optional, Dict, Tuple, List, Any
 from enum import Enum
 from dataclasses import dataclass, asdict
 from datetime import datetime
+import math
 
 import cv2
 
@@ -58,6 +60,7 @@ class VerifiedCommand:
 class IntentVerifier:
     """
     Engine to determine if a gesture should become an actionable elevator command.
+    Maintains session state for a single tracked hand.
     """
 
     def __init__(self):
@@ -81,7 +84,7 @@ class IntentVerifier:
         self.last_verified_gesture: Optional[str] = None
         self.last_command_time: float = 0.0
         
-        logger.info("IntentVerifier initialized with time-based stability.")
+        logger.debug("IntentVerifier initialized for a single hand.")
 
     def start_gesture_timer(self, gesture: str, action: Optional[str]) -> None:
         """Starts the timer for a new gesture."""
@@ -159,7 +162,7 @@ class IntentVerifier:
         elif action == "CLOSE_DOOR":
             self.elevator_state["door"] = "closed"
             
-        logger.info("Command Approved")
+        logger.info(f"Command Approved: {action}")
         logger.info("Cooldown Started")
         
         return VerifiedCommand(
@@ -202,13 +205,109 @@ class IntentVerifier:
         return self.approve_command(action)
 
 
+class MultiHandVerifier:
+    """
+    Manages multiple IntentVerifier sessions, tracking hands across frames using wrist distance.
+    """
+    
+    def __init__(self):
+        self.sessions: Dict[int, IntentVerifier] = {}
+        self.last_seen_wrist: Dict[int, Tuple[float, float]] = {}
+        self.last_seen_time: Dict[int, float] = {}
+        self.next_id = 1
+        
+        self.tracking_timeout = 0.5  # seconds before dropping a hand
+        self.max_distance = 0.3      # normalized coordinate distance to match wrist
+        
+        logger.info("MultiHandVerifier initialized to track up to max_num_hands.")
+
+    def sync_elevator_state(self, current_floor: str, moving: bool, door: str) -> None:
+        """Sync global elevator state to all active hand sessions."""
+        for verifier in self.sessions.values():
+            verifier.elevator_state["current_floor"] = current_floor
+            verifier.elevator_state["moving"] = moving
+            verifier.elevator_state["door"] = door
+
+    def get_elevator_state(self) -> Dict[str, Any]:
+        """Gets current internal elevator state for a new session or testing."""
+        if self.sessions:
+            return list(self.sessions.values())[0].elevator_state.copy()
+        return {"current_floor": "G", "moving": False, "door": "closed"}
+
+    def verify_hands(self, hands: List[Dict[str, Any]], predictions: List[GesturePrediction]) -> Dict[int, VerifiedCommand]:
+        """
+        Takes a list of detected hands and their predictions in the current frame,
+        associates them with existing sessions (or creates new ones), and runs verify on each.
+        
+        Returns:
+            Dict mapping Hand Session ID to its VerifiedCommand.
+        """
+        current_time = time.monotonic()
+        results: Dict[int, VerifiedCommand] = {}
+        
+        # 1. Cleanup lost hands
+        to_remove = [k for k, v in self.last_seen_time.items() if current_time - v > self.tracking_timeout]
+        for k in to_remove:
+            del self.sessions[k]
+            del self.last_seen_wrist[k]
+            del self.last_seen_time[k]
+            logger.info(f"Hand tracking lost. Session {k} dropped.")
+
+        if not hands:
+            return results
+
+        # 2. Greedy match hands to existing sessions based on wrist proximity
+        matched_sessions = {} # current hand index -> session id
+        
+        for i, (hand, pred) in enumerate(zip(hands, predictions)):
+            # Wrist is landmark 0
+            wrist = hand["landmarks"][0]
+            hx, hy = wrist["x"], wrist["y"]
+            
+            best_id = None
+            best_dist = float('inf')
+            
+            for session_id, (wx, wy) in self.last_seen_wrist.items():
+                if session_id in matched_sessions.values():
+                    continue # already matched to another hand in this frame
+                
+                dist = math.sqrt((hx - wx)**2 + (hy - wy)**2)
+                if dist < self.max_distance and dist < best_dist:
+                    best_dist = dist
+                    best_id = session_id
+                    
+            if best_id is not None:
+                matched_sessions[i] = best_id
+
+        # 3. Verify each hand using matched session or create a new session
+        for i, (hand, pred) in enumerate(zip(hands, predictions)):
+            wrist = hand["landmarks"][0]
+            hx, hy = wrist["x"], wrist["y"]
+            
+            if i in matched_sessions:
+                session_id = matched_sessions[i]
+            else:
+                session_id = self.next_id
+                self.next_id += 1
+                self.sessions[session_id] = IntentVerifier()
+                self.sessions[session_id].elevator_state = self.get_elevator_state()
+                logger.info(f"New hand detected. Started Session {session_id}.")
+                
+            self.last_seen_wrist[session_id] = (hx, hy)
+            self.last_seen_time[session_id] = current_time
+            
+            results[session_id] = self.sessions[session_id].verify(pred)
+            
+        return results
+
+
 if __name__ == "__main__":
-    print("Starting Intent Verifier Test Mode...")
+    print("Starting Multi-Hand Intent Verifier Test Mode...")
     
     camera = Camera()
     detector = HandDetector()
     classifier = GestureClassifier()
-    verifier = IntentVerifier()
+    multi_verifier = MultiHandVerifier()
     
     try:
         camera.start()
@@ -224,47 +323,57 @@ if __name__ == "__main__":
             break
 
         # AI Pipeline
-        processed_frame, landmarks, handedness = detector.detect(frame)
-        prediction = classifier.classify(landmarks, handedness)
-        verification = verifier.verify(prediction)
+        processed_frame, hands = detector.detect(frame)
+        
+        predictions = []
+        for hand in hands:
+            pred = classifier.classify(hand["landmarks"], hand["handedness"])
+            predictions.append(pred)
+            
+        results = multi_verifier.verify_hands(hands, predictions)
 
         # Visual Overlays
-        # Top Left
-        cv2.putText(processed_frame, f"Gesture: {prediction.gesture}", (20, 40), 
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 0), 2, cv2.LINE_AA)
-                    
-        conf = int(prediction.confidence * 100)
-        cv2.putText(processed_frame, f"Confidence: {conf}%", (20, 70), 
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 0), 2, cv2.LINE_AA)
-                    
-        if verifier.current_gesture and verifier.current_state in [VerificationState.DETECTING, VerificationState.VERIFYING]:
-            elapsed = time.monotonic() - verifier.gesture_start_time
-            cv2.putText(processed_frame, f"Stable: {elapsed:.2f} / {verifier.stability_time:.2f} sec", (20, 100), 
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2, cv2.LINE_AA)
-        elif verifier.current_state == VerificationState.CONFIRMED:
-            cv2.putText(processed_frame, "Verified: ~", (20, 100), 
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2, cv2.LINE_AA)
-        else:
-            cv2.putText(processed_frame, f"Verification: {verifier.current_state.value}", (20, 100), 
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2, cv2.LINE_AA)
-                    
-        cooldown_rem = max(0.0, verifier.cooldown_time - (time.monotonic() - verifier.last_command_time))
-        cooldown_color = (0, 0, 255) if cooldown_rem > 0 else (0, 255, 0)
-        cv2.putText(processed_frame, f"Cooldown: {cooldown_rem:.1f}s", (20, 130), 
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, cooldown_color, 2, cv2.LINE_AA)
-
-        cv2.putText(processed_frame, f"Current Floor: {verifier.elevator_state['current_floor']} | Door: {verifier.elevator_state['door']}", (20, 160), 
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 150, 0), 2, cv2.LINE_AA)
-                    
-        last_cmd = verifier.last_verified_gesture if verifier.last_verified_gesture else "None"
-        cv2.putText(processed_frame, f"Last Approved: {last_cmd}", (20, 190), 
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2, cv2.LINE_AA)
-
-        # Bottom Left
         actual_h = int(camera.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        
+        y_offset = 40
+        for session_id, result in results.items():
+            verifier = multi_verifier.sessions[session_id]
+            pred = predictions[list(results.keys()).index(session_id)]
+            
+            cv2.putText(processed_frame, f"Hand {session_id} - Gesture: {pred.gesture}", (20, y_offset), 
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 0), 2, cv2.LINE_AA)
+            y_offset += 30
+            
+            conf = int(pred.confidence * 100)
+            cv2.putText(processed_frame, f"Conf: {conf}% | State: {verifier.current_state.value}", (20, y_offset), 
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 0), 2, cv2.LINE_AA)
+            y_offset += 30
+                        
+            if verifier.current_state in [VerificationState.DETECTING, VerificationState.VERIFYING]:
+                elapsed = time.monotonic() - verifier.gesture_start_time
+                cv2.putText(processed_frame, f"Stable: {elapsed:.2f} / {verifier.stability_time:.2f} sec", (20, y_offset), 
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2, cv2.LINE_AA)
+            elif verifier.current_state == VerificationState.CONFIRMED:
+                cv2.putText(processed_frame, f"Verified: {result.command}", (20, y_offset), 
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2, cv2.LINE_AA)
+            else:
+                cv2.putText(processed_frame, f"Waiting...", (20, y_offset), 
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2, cv2.LINE_AA)
+            y_offset += 30
+            
+            cooldown_rem = max(0.0, verifier.cooldown_time - (time.monotonic() - verifier.last_command_time))
+            cooldown_color = (0, 0, 255) if cooldown_rem > 0 else (0, 255, 0)
+            cv2.putText(processed_frame, f"Cooldown: {cooldown_rem:.1f}s", (20, y_offset), 
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, cooldown_color, 2, cv2.LINE_AA)
+            y_offset += 50 # Spacing between hands
+
+        elevator_state = multi_verifier.get_elevator_state()
+        cv2.putText(processed_frame, f"Current Floor: {elevator_state['current_floor']} | Door: {elevator_state['door']}", (20, actual_h - 90), 
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 150, 0), 2, cv2.LINE_AA)
+
         cv2.putText(processed_frame, "VisionLift AI", (20, actual_h - 60), 
                     cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 200, 0), 2, cv2.LINE_AA)
-        cv2.putText(processed_frame, "Intent Verification Active", (20, actual_h - 30), 
+        cv2.putText(processed_frame, "Multi-Hand Intent Verification Active", (20, actual_h - 30), 
                     cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 200, 0), 2, cv2.LINE_AA)
 
         cv2.imshow(window_name, processed_frame)

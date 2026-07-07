@@ -26,10 +26,10 @@ export const VisionLiftProvider = ({ children }) => {
   // New Local AI Pipeline
   const { cameraStatus, startCamera, stopCamera } = useCamera(videoRef);
   const { landmarks, handedness, isAiRunning, fps } = useHandTracking(videoRef, cameraStatus === 'connected');
-  const prediction = useGestureRecognition(landmarks, handedness);
+  const predictions = useGestureRecognition(landmarks, handedness);
   
   const elevatorState = { currentFloor, moving, door: doorState };
-  const verificationResult = useIntentVerification(prediction, elevatorState);
+  const verificationResults = useIntentVerification(predictions, elevatorState);
 
   const prevDoorState = useRef('CLOSED');
   const prevFloor = useRef('G');
@@ -59,26 +59,31 @@ export const VisionLiftProvider = ({ children }) => {
 
   // Handle Intent Verification Success
   useEffect(() => {
-    if (verificationResult && verificationResult.approved) {
-      // Broadcast to Backend
-      wsService.send({
-        type: "gesture_command",
-        command: verificationResult.command,
-        gesture: prediction.gesture,
-        confidence: prediction.confidence,
-        timestamp: verificationResult.timestamp
+    if (verificationResults && verificationResults.length > 0) {
+      verificationResults.forEach(result => {
+        if (result.approved) {
+          const pred = predictions[result.handIndex] || {};
+          // Broadcast to Backend
+          wsService.send({
+            type: "gesture_command",
+            command: result.command,
+            gesture: pred.gesture || "UNKNOWN",
+            confidence: pred.confidence || 0,
+            timestamp: result.timestamp
+          });
+          
+          // Local Logging
+          addLog(`✅ Gesture Verified (Hand ${result.handIndex + 1})`, 'success');
+          const cmd = result.command;
+          if (cmd === 'FLOOR_1') addLog('☝️ Floor 1 Gesture Recognized', 'gesture');
+          else if (cmd === 'FLOOR_2') addLog('✌️ Floor 2 Gesture Recognized', 'gesture');
+          else if (cmd === 'FLOOR_3') addLog('🤟 Floor 3 Gesture Recognized', 'gesture');
+          else if (cmd === 'OPEN_DOOR') addLog('✋ Door Open Gesture Recognized', 'gesture');
+          else if (cmd === 'CLOSE_DOOR') addLog('✊ Door Close Gesture Recognized', 'gesture');
+        }
       });
-      
-      // Local Logging
-      addLog('✅ Gesture Verified', 'success');
-      const cmd = verificationResult.command;
-      if (cmd === 'FLOOR_1') addLog('☝️ Floor 1 Gesture Recognized', 'gesture');
-      else if (cmd === 'FLOOR_2') addLog('✌️ Floor 2 Gesture Recognized', 'gesture');
-      else if (cmd === 'FLOOR_3') addLog('🤟 Floor 3 Gesture Recognized', 'gesture');
-      else if (cmd === 'OPEN_DOOR') addLog('✋ Door Open Gesture Recognized', 'gesture');
-      else if (cmd === 'CLOSE_DOOR') addLog('✊ Door Close Gesture Recognized', 'gesture');
     }
-  }, [verificationResult, prediction.gesture, prediction.confidence, addLog]);
+  }, [verificationResults, predictions, addLog]);
 
   // Local State Logging
   useEffect(() => {
@@ -94,18 +99,19 @@ export const VisionLiftProvider = ({ children }) => {
     }
     prevAi.current = isAiRunning;
 
-    const handDetected = !!landmarks;
+    const handDetected = landmarks && landmarks.length > 0;
     if (handDetected && !prevHand.current) {
       addLog('✋ Hand Tracked Locally', 'gesture');
     }
     prevHand.current = handDetected;
 
-    if (prediction.gesture !== 'NONE' && prediction.gesture !== 'UNKNOWN' && prevGesture.current !== prediction.gesture) {
+    const mainGesture = (predictions && predictions.length > 0) ? predictions[0].gesture : 'NONE';
+    if (mainGesture !== 'NONE' && mainGesture !== 'UNKNOWN' && prevGesture.current !== mainGesture) {
       addLog('⏳ Local Intent Verification Started', 'gesture');
     }
-    prevGesture.current = prediction.gesture;
+    prevGesture.current = mainGesture;
 
-  }, [cameraStatus, isAiRunning, landmarks, prediction.gesture, addLog]);
+  }, [cameraStatus, isAiRunning, landmarks, predictions, addLog]);
 
   useEffect(() => {
     wsService.connect();
@@ -192,9 +198,9 @@ export const VisionLiftProvider = ({ children }) => {
       videoRef,
       cameraStatus,
       aiStatus: isAiRunning ? 'running' : 'stopped',
-      handDetected: !!landmarks,
-      gesture: prediction.gesture,
-      confidence: prediction.confidence,
+      handDetected: landmarks && landmarks.length > 0,
+      gesture: (predictions && predictions.length > 0) ? (predictions.map(p => p.gesture).filter(g => g !== 'NONE').join(' | ') || 'NONE') : 'NONE',
+      confidence: (predictions && predictions.length > 0) ? Math.max(...predictions.map(p => p.confidence)) : 0,
       fps: fps,
       landmarks,
       handedness
